@@ -20,3 +20,5 @@ qa/evidence/
 *.key
 /.env
 /qa/refresh/focused.log
+
+/телефон/src/debug/
