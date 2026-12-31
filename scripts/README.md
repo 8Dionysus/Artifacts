@@ -1,0 +1,12 @@
+# Android release workflow
+
+Requirement: JDK 21, Gradle 9.9.4, Android SDK platform 37.2 + build-tools 37.0.0. Set JAVA_HOME, ANDROID_HOME, optional GRADLE_BIN and GRADLE_USER_HOME. Use OFFLINE=1 only after dependencies are available.
+
+- scripts/build.sh: unsigned ARM64 build + lint, under dist/.
+- scripts/verify-apk.sh <APK> --unsigned: package, version, SDK, ABI and sensitive-permission checks.
+- scripts/release.sh: same build, local-only signing, APK verification against the existing 0.1/0.2 pinned signer; produces signed APK and SHA256SUMS. Supply ARTIFACTS_SIGNING_KEYSTORE, ARTIFACTS_SIGNING_ALIAS, ARTIFACTS_STORE_PASS and ARTIFACTS_KEY_PASS through a private environment source; do not put secrets in the repo, terminal history or workflow. No automatic creation of a new key.
+- Update Android versionCode/versionName and short RELEASE-NOTES.md for each release. The GitHub release should reference the tested commit and signed artifacts with checksums. This script itself never uploads anything.
+
+The existing 0.1/0.2 APKs use the local Android Debug certificate pinned in verify-apk.sh. This is a preview distribution only. A separate long-term production signing plan is still required; abruptly changing keys breaks Android in-place updates. Never commit or upload the key to GitHub Actions.
+
+The exported source is from Artifacts 0.2 (production 50996c7; documentation and QA HEAD 9c98062); only packaging and release scripts change. Historical emulator tests were recorded in qa/RESULTS.md and qa/refresh/RESULTS.md; raw local evidence is not included. The prior workstation-specific wrappers are intentionally not exported. Build verification is separate from functional/emulator evidence.
