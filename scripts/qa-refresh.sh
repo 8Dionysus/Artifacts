@@ -25,7 +25,7 @@ export ANDROID_AVD_HOME="$tmp"
 epid=""
 cleanup(){
   if [[ -n "$epid" ]] && kill -0 "$epid" 2>/dev/null; then
-    if "$adb" -s "$serial" emu avd name 2>/dev/null | grep -Fxq "$name"; then
+    if "$adb" -s "$serial" emu avd name 2>/dev/null | tr -d '\r' | grep -Fxq "$name"; then
       "$adb" -s "$serial" logcat -d -b crash >"$root/qa/refresh/evidence/crash.log" 2>/dev/null || true
       "$adb" -s "$serial" emu kill 2>/dev/null || true
     fi
@@ -45,11 +45,49 @@ flags=(--console=plain --max-workers="${MAX_WORKERS:-2}")
 "$gradle" -p телефон "${flags[@]}" -Pabi=x86_64 assembleDebug
 export ANDROID_HOME="$sdk"
 image="${QA_SYSTEM_IMAGE:-system-images;android-35;default;x86_64}"
-printf 'no\n' | "$avdm" create avd --name "$name" --package "$image" --force
+# Some offline, pre-provisioned SDKs ship a working emulator without emulator/package.xml.
+# Use a fresh, explicit profile only for the known Android 35 default x86_64 image; never
+# mutate the shared SDK or copy any installed AVD/userdata.
+if ! printf 'no\n' | "$avdm" create avd --name "$name" --package "$image" --force >qa/refresh/evidence/avdmanager.log 2>&1; then
+  cat qa/refresh/evidence/avdmanager.log
+  [[ "$image" == 'system-images;android-35;default;x86_64' && -f "$sdk/system-images/android-35/default/x86_64/system.img" ]] || exit 1
+  grep -Fq '"emulator" package must be installed!' qa/refresh/evidence/avdmanager.log || exit 1
+  rm -rf -- "$tmp/$name.avd" "$tmp/$name.ini"
+  mkdir -p "$tmp/$name.avd"
+  cat >"$tmp/$name.ini" <<EOF
+avd.ini.encoding=UTF-8
+path=$tmp/$name.avd
+target=android-35
+EOF
+  cat >"$tmp/$name.avd/config.ini" <<EOF
+AvdId = $name
+abi.type = x86_64
+hw.cpu.arch = x86_64
+hw.cpu.ncore = 2
+hw.lcd.density = 400
+hw.lcd.width = 1000
+hw.lcd.height = 2200
+hw.ramSize = 1800
+hw.keyboard = yes
+hw.gpu.enabled = yes
+image.sysdir.1 = system-images/android-35/default/x86_64/
+disk.dataPartition.size = 6442450944
+tag.id = default
+target = android-35
+hw.camera.back = none
+hw.camera.front = none
+EOF
+fi
 "$sdk/emulator/emulator" -avd "$name" -port "$port" -no-window -no-audio -no-metrics -no-snapshot -gpu swangle_indirect -memory 1800 -cores 2 >qa/refresh/evidence/emulator.log 2>&1 &
 epid=$!
 timeout 180 "$adb" -s "$serial" wait-for-device
-"$adb" -s "$serial" emu avd name | grep -Fxq "$name"
+verified=false
+for _ in {1..30}; do
+  if "$adb" -s "$serial" emu avd name 2>/dev/null | tr -d '\r' | grep -Fxq "$name"; then verified=true;break;fi
+  kill -0 "$epid" 2>/dev/null || break
+  sleep 1
+done
+[[ "$verified" == true ]] || { echo "Could not verify disposable emulator identity"; exit 1; }
 booted=false
 for _ in {1..180}; do
   if [[ "$("$adb" -s "$serial" shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]; then booted=true;break;fi

@@ -78,20 +78,62 @@ class RefreshHarness:ComponentActivity(){
         lib.recover();check(!orphan.exists()&&get().packageHash==good&&a.entry.isFile)
         lib.restore(id);check(get().packageHash==b.packageHash&&get().version=="7"&&get().historyCount==2)
         Log.i("ArtifactRefreshQA","PASS unchanged zero file reads, dependency-only hash, equal-stat manual SHA, missing/denied/interrupted/conflicting source retained, orphan recovery, restore/no fake version")
-        // glTF geometry and image dependencies remain part of package hash without pretending native texture support.
-        val gltf=assets.open("refresh-fixtures/ScenePackage/Wedge.gltf").use{JSONObject(it.readBytes().toString(Charsets.UTF_8))}
-        gltf.put("images",org.json.JSONArray().put(JSONObject().put("uri","texture.png")))
-        val bin=assets.open("refresh-fixtures/ScenePackage/mesh.bin").use{it.readBytes()}
-        val model=MemorySource("QA glTF",mapOf("Wedge.gltf" to gltf.toString().toByteArray(),"mesh.bin" to bin,"texture.png" to png(Color.RED)))
+        // Native base-color texture actually changes pixels on dependency refresh; old immutable revision remains.
+        fun fixture(path:String)=assets.open("refresh-fixtures/"+path).use{it.readBytes()}
+        val gltf=fixture("TexturedPackage/Textured.gltf")
+        val bin=fixture("TexturedPackage/geometry.bin")
+        val model=MemorySource("QA glTF",mapOf("Textured.gltf" to gltf,"geometry.bin" to bin,"texture.png" to png(Color.RED)))
         val mid=lib.ingest(model,null,false,true).id
         fun m()=lib.list().single{it.id==mid}
+        fun parse(a:Artifact)=Gltf.load(a){path->lib.openSource(a,path)}
         val old=m()
+        val mesh=parse(old)
+        check(mesh.triangles==2&&mesh.parts.single().material.texture==0&&mesh.textures.size==1)
+        check(mesh.textures[0].bitmap.getPixel(0,0)==Color.RED&&mesh.parts.single().material.roughness==1f)
+        check(mesh.vertexData[6]==0f&&mesh.vertexData[7]==1f&&mesh.vertexData[5]==1f)
+        mesh.close()
         model.edit("texture.png",png(Color.BLUE));check(lib.ingest(model,m(),false,false).changed)
         check(m().sha256==old.sha256&&m().packageHash!=old.packageHash&&m().version==null)
+        parse(m()).also{check(it.textures[0].bitmap.getPixel(0,0)==Color.BLUE);it.close()}
+        parse(old).also{check(it.textures[0].bitmap.getPixel(0,0)==Color.RED);it.close()}
         val stable=m().packageHash
-        model.bytes.remove("mesh.bin")
+        model.edit("texture.png",byteArrayOf(1,2,3))
         check(runCatching{lib.ingest(model,m(),false,true)}.isFailure&&m().packageHash==stable)
-        Log.i("ArtifactRefreshQA","PASS glTF texture dependency changes package hash; missing binary buffer rejected")
+        model.edit("texture.png",png(Color.BLUE));model.bytes.remove("geometry.bin")
+        check(runCatching{lib.ingest(model,m(),false,true)}.isFailure&&m().packageHash==stable)
+        for(name in listOf("TexturedData.gltf","Textured.glb")){
+            val gid=lib.ingest(MemorySource(name,mapOf(name to fixture(name)),false),null,false,true).id
+            parse(lib.list().single{it.id==gid}).also{g->
+                check(g.triangles==2&&g.textures[0].bitmap.width==32&&Color.red(g.textures[0].bitmap.getPixel(0,0))>200&&
+                    Color.blue(g.textures[0].bitmap.getPixel(31,0))>200)
+                g.close()
+            }
+        }
+        Log.i("ArtifactRefreshQA","PASS external/data URI/GLB bufferView textures, native UV/normal, texture-only revision + old pixels, invalid image/buffer rollback")
+        // Typed normalized attributes, alternate UV set, non-uniform transform and alpha properties.
+        val variant=JSONObject(gltf.toString(Charsets.UTF_8))
+        val extra=byteArrayOf(0,-1,-1,-1,-1,0,0,0, -1,0,0,-1, 0,-1,0,-1, 0,0,-1,-1, -1,-1,-1,-128)
+        val geometry=bin+extra
+        variant.getJSONArray("buffers").getJSONObject(0).put("byteLength",geometry.size)
+        val views=variant.getJSONArray("bufferViews")
+        views.put(JSONObject().put("buffer",0).put("byteOffset",bin.size).put("byteLength",8))
+        views.put(JSONObject().put("buffer",0).put("byteOffset",bin.size+8).put("byteLength",16))
+        val attrs=variant.getJSONArray("accessors")
+        attrs.put(JSONObject().put("bufferView",4).put("componentType",5121).put("count",4).put("type","VEC2").put("normalized",true))
+        attrs.put(JSONObject().put("bufferView",5).put("componentType",5121).put("count",4).put("type","VEC4").put("normalized",true))
+        variant.getJSONArray("meshes").getJSONObject(0).getJSONArray("primitives").getJSONObject(0).getJSONObject("attributes")
+            .put("TEXCOORD_1",4).put("COLOR_0",5)
+        val mat=variant.getJSONArray("materials").getJSONObject(0)
+        mat.getJSONObject("pbrMetallicRoughness").getJSONObject("baseColorTexture").put("texCoord",1)
+        mat.put("alphaMode","MASK").put("alphaCutoff",.25)
+        variant.getJSONArray("nodes").getJSONObject(0).put("scale",org.json.JSONArray().put(-2).put(1).put(3))
+        val vid=lib.ingest(MemorySource("Variant",mapOf("Variant.gltf" to variant.toString().toByteArray(),"geometry.bin" to geometry,"texture.png" to png(Color.WHITE))),null,false,true).id
+        parse(lib.list().single{it.id==vid}).also{g->
+            check(g.parts.single().mirrored&&g.parts.single().material.alphaMode=="MASK"&&g.parts.single().material.alphaCutoff==.25f)
+            check(g.vertexData[6]==0f&&g.vertexData[7]==1f&&g.vertexData[5]==1f&&g.vertexData[8]==1f&&g.vertexData[9]==0f&&g.vertexData[11]==1f)
+            g.close()
+        }
+        Log.i("ArtifactRefreshQA","PASS normalized alternate UV + COLOR_0, mirrored normal, alpha cutoff")
         val glb=assets.open("refresh-fixtures/Wedge.glb").use{it.readBytes()}
         val standalone=MemorySource("QA GLB",mapOf("Wedge.glb" to glb),false)
         val gid=lib.ingest(standalone,null,false,true).id

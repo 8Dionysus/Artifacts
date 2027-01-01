@@ -96,7 +96,7 @@ internal object PackageValidation {
                 }
             }
             // Parse the same geometry the native renderer supports; don't replace a working model with an unsupported one.
-            Gltf.load(a){p->runCatching{safeFile(root,p).takeIf{it.isFile}}.getOrNull()}
+            Gltf.load(a){p->runCatching{safeFile(root,p).takeIf{it.isFile}}.getOrNull()}.also{warnings.addAll(it.limitations);it.close()}
         }
         return warnings.toList()
     }

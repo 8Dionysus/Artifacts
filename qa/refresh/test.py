@@ -120,13 +120,50 @@ def package():
     tap('Открыть');wait('Dependency v2');shot('auto-package-reloaded')
     print('PASS actual tree dependency-only auto refresh on resume, no forced viewer reload',flush=True)
 
+def textured():
+    from PIL import Image
+    import shutil
+    pkg=ev/'TexturedPackage';shutil.copytree(fixtures/'TexturedPackage',pkg,dirs_exist_ok=True)
+    push(pkg,'/sdcard/Download/')
+    choose('TexturedPackage',folder=True)
+    tap('TexturedPackage')
+    wait('2 △ · вращение пальцем')
+    time.sleep(1)
+    def colors(name):
+        shot(name)
+        pic=Image.open(ev/(name+'.png')).convert('RGB')
+        w,h=pic.size
+        rgb=list(pic.crop((w//8,h//4,w*7//8,h*3//4)).getdata())
+        return (sum(r>130 and r>g*1.7 and r>b*1.7 for r,g,b in rgb),
+                sum(b>130 and b>g*1.7 and b>r*1.7 for r,g,b in rgb),
+                sum(g>130 and g>r*1.7 and g>b*1.7 for r,g,b in rgb))
+    initial=colors('texture-initial')
+    assert initial[0]>1000 and initial[1]>1000,initial
+    # Actual dependency only update in the selected SAF tree. Old GL scene remains rendered.
+    Image.new('RGBA',(32,32),(15,240,25,255)).save(pkg/'texture.png')
+    time.sleep(1.1);overwrite_in_place(pkg/'texture.png','/sdcard/Download/TexturedPackage/texture.png')
+    tap('Проверить содержимое');wait('Доступна новая копия');time.sleep(.5)
+    old=colors('texture-old-revision')
+    assert old[0]>1000 and old[1]>1000,old
+    tap('Открыть');wait('2 △ · вращение пальцем');time.sleep(1)
+    new=colors('texture-new-revision')
+    assert new[2]>1000 and new[0]<100 and new[1]<100,new
+    run('shell','logcat','-d','-s','AndroidRuntime:E')
+    print('PASS actual SAF textured GL rendering + explicit revision reload',initial,old,new,flush=True)
+    back()
+    # Embedded GLB uses different image loader, exercise the actual scene as well.
+    push(fixtures/'Textured.glb','/sdcard/Download/Textured.glb')
+    choose('Textured.glb');tap('Textured');wait('2 △ · вращение пальцем');time.sleep(1)
+    embedded=colors('embedded-texture')
+    assert embedded[0]>1000 and embedded[1]>1000,embedded
+    print('PASS native GLB bufferView texture rendering',embedded,flush=True)
+
 mode=os.environ.get("ARTIFACTS_QA_MODE", "both")
-for name,fn in [("tree",package),("single",single)]:
+for name,fn in [("model",textured),("tree",package),("single",single)]:
     if mode not in (name,"both"):continue
+    run("shell","pm","clear","work.maister.artifacts")
     run("shell","am","start","-W","-n","work.maister.artifacts/.MainActivity");wait("Артефакты")
     try:fn()
     except Exception as e:
         shot(name+"-failure");(ev/(name+"-failure.txt")).write_text(str(e)); print(name+" FAIL: "+str(e),flush=True)
         raise
-    if name=="tree" and mode=="both":
-        back();run("shell","pm","clear","work.maister.artifacts")

@@ -22,3 +22,7 @@ qa/evidence/
 /qa/refresh/focused.log
 
 /телефон/src/debug/
+
+/телефон/.kotlin/
+/qa/__pycache__/
+/qa/refresh/__pycache__/

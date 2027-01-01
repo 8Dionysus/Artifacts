@@ -267,7 +267,8 @@ private fun Viewer(a:Artifact,lib:Library,modifier:Modifier) {
                     TextButton(onClick={gl?.zoomBy(.8f)}){Text("−")}
                     TextButton(onClick={gl?.zoomBy(1.25f)}){Text("+")}
                 }
-                DisposableEffect(model){onDispose{gl?.onPause()}}
+                if(model.limitations.isNotEmpty()) Text(model.limitations.joinToString(" · "),Modifier.padding(horizontal=12.dp),color=LocalTones.current.soft,fontSize=11.sp)
+                DisposableEffect(model){onDispose{gl?.onPause();model.close()}}
             } else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){if(issue==null)CircularProgressIndicator() else Text(issue!!,Modifier.padding(24.dp))}
         }
     }
