@@ -33,7 +33,7 @@ def choose(filename):
 screen('00-gallery')
 choose('Interactive.html')
 screen('01-imported')
-assert any(n.get('text')=='v2' for n in tree().iter('node')), 'HTML version badge not shown'
+assert any(n.get('text','').startswith('v2') or 'Версия 2:' in n.get('content-desc','') for n in tree().iter('node')), 'HTML version badge not shown'
 tap('Interactive')
 tap('Tap to evolve')
 screen('02-html-interactive')
@@ -83,7 +83,7 @@ time.sleep(1)
 time.sleep(1)
 screen('06-gallery-preview')
 root=tree()
-assert any(n.get('text')=='v3.1' for n in root.iter('node')), 'Package version badge missing'
+assert any(n.get('text','').startswith('v3.1') or 'Версия 3.1:' in n.get('content-desc','') for n in root.iter('node')), 'Package version badge missing'
 preview_image=Image.open(evidence/'06-gallery-preview.png').convert('RGB')
 golden=sum(1 for r,g,b in preview_image.getdata() if abs(r-235)<5 and abs(g-180)<5 and abs(b-60)<5)
 assert golden>1000, 'Provided preview raster not visible: '+str(golden)
@@ -97,5 +97,5 @@ tap('Происхождение')
 time.sleep(.5)
 screen('07-provenance')
 root=tree()
-assert any('Хеш главного файла совпадает' in n.get('text','') for n in root.iter('node')), 'Canonical provenance hash missing'
+assert any('Хеш главного файла: совпадает' in n.get('text','') for n in root.iter('node')), 'Canonical provenance hash missing'
 print('PASS: glTF external buffer package and canonical provenance')

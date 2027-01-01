@@ -11,6 +11,8 @@ import android.system.OsConstants
 import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
+import java.io.FilterInputStream
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
 import kotlinx.coroutines.currentCoroutineContext
@@ -18,6 +20,25 @@ import kotlinx.coroutines.ensureActive
 
 internal const val PACKAGE_LIMIT=512L*1024*1024
 internal const val FILE_LIMIT=2000
+internal const val PASSPORT_FILE_LIMIT=4L*1024*1024
+internal fun passportNames(subject:String)=listOf("$subject.passport.json","$subject.provenance.json")
+internal fun boundedPassport(input:InputStream):InputStream=object:FilterInputStream(input){
+    private var left=PASSPORT_FILE_LIMIT
+    private fun eofOrFail():Int{
+        if(super.read()!=-1)throw IOException("Паспорт больше 4 МиБ")
+        return -1
+    }
+    override fun read():Int{
+        if(left==0L)return eofOrFail()
+        val n=super.read();if(n>=0)left--;return n
+    }
+    override fun read(b:ByteArray,off:Int,len:Int):Int{
+        if(len==0)return 0
+        if(left==0L)return eofOrFail()
+        val n=super.read(b,off,minOf(left,len.toLong()).toInt());if(n>0)left-=n
+        return n
+    }
+}
 
 internal data class SourceFile(val path:String,val key:String,val size:Long?,val modified:Long?,val uri:Uri)
 internal interface ArtifactSource {
@@ -26,10 +47,10 @@ internal interface ArtifactSource {
     suspend fun files():List<SourceFile>
     fun open(file:SourceFile):InputStream
 }
-internal data class Binding(val uri:String,val tree:Boolean,val auto:Boolean=false,val persisted:Boolean=false) {
-    fun json()=JSONObject().put("uri",uri).put("tree",tree).put("auto",auto).put("persisted",persisted)
+internal data class Binding(val uri:String,val tree:Boolean,val auto:Boolean=false,val persisted:Boolean=false,val companions:Boolean=false) {
+    fun json()=JSONObject().put("uri",uri).put("tree",tree).put("auto",auto).put("persisted",persisted).put("companions",companions)
     companion object {
-        fun from(j:JSONObject?)=j?.let { Binding(it.getString("uri"),it.optBoolean("tree"),it.optBoolean("auto"),it.optBoolean("persisted")) }
+        fun from(j:JSONObject?)=j?.let { Binding(it.getString("uri"),it.optBoolean("tree"),it.optBoolean("auto"),it.optBoolean("persisted"),it.optBoolean("companions")) }
     }
 }
 internal data class Fingerprint(val key:String,val size:Long?,val modified:Long?,val sha:String,val bytes:Long) {
@@ -50,7 +71,7 @@ internal fun safeFile(root:File,path:String):File {
     require(f.path.startsWith(root.canonicalPath+"/")){"Путь вне пакета"}
     return f
 }
-internal class SafSource(ctx:Context, private val uri:Uri, private val tree:Boolean, persist:Boolean,auto:Boolean=false):ArtifactSource {
+internal class SafSource(ctx:Context, private val uri:Uri, private val tree:Boolean, persist:Boolean,auto:Boolean=false,private val includePassports:Boolean=false):ArtifactSource {
     private val resolver=ctx.contentResolver
     private fun hasGrant()=resolver.persistedUriPermissions.any{grant->
         grant.isReadPermission&&(grant.uri==uri||runCatching{
@@ -61,7 +82,7 @@ internal class SafSource(ctx:Context, private val uri:Uri, private val tree:Bool
         runCatching{resolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
         hasGrant()
     } else hasGrant()
-    override val binding=Binding(uri.toString(),tree,auto&&held,held)
+    override val binding=Binding(uri.toString(),tree,auto&&held,held,includePassports&&!tree)
     private fun inspect(u:Uri,path:String?, key:String):Pair<String,SourceFile>{
         // Providers may omit SIZE/LAST_MODIFIED: do not treat unknown metadata as unchanged.
         val columns=arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE,DC.Document.COLUMN_LAST_MODIFIED)
@@ -77,7 +98,10 @@ internal class SafSource(ctx:Context, private val uri:Uri, private val tree:Bool
     }
     override val label:String get()=if(tree)inspect(DC.buildDocumentUriUsingTree(uri,DC.getTreeDocumentId(uri)),null,DC.getTreeDocumentId(uri)).first else inspect(uri,null,uri.toString()).first
     override suspend fun files():List<SourceFile>{
-        if(!tree)return listOf(inspect(uri,null,uri.toString()).second)
+        if(!tree){
+            val main=inspect(uri,null,uri.toString()).second
+            return listOf(main)+adjacentPassports(main)
+        }
         val out=ArrayList<SourceFile>();var count=0
         val seen=HashSet<String>()
         suspend fun walk(id:String,prefix:String,depth:Int){
@@ -103,7 +127,39 @@ internal class SafSource(ctx:Context, private val uri:Uri, private val tree:Bool
         require(out.map{it.path}.distinct().size==out.size){"Повторяющиеся имена в пакете"}
         return out.sortedBy{it.path}
     }
-    override fun open(file:SourceFile)=resolver.openInputStream(file.uri)?:error("Файл недоступен")
+    /** Only exact same-parent metadata when a local external-storage tree grant already covers it.
+     * No derived guesses for opaque-provider IDs or ordinary single-document grants. */
+    private fun passportUris(subject:String):List<Uri>{
+        if(tree||!includePassports||!held||uri.authority!="com.android.externalstorage.documents"||!DC.isTreeUri(uri))return emptyList()
+        return runCatching{
+            val id=DC.getDocumentId(uri);val root=DC.getTreeDocumentId(uri)
+            val parent=if('/' in id)id.substringBeforeLast('/') else id.substringBefore(':')+":"
+            require(parent==root||if(root.endsWith(':'))parent.startsWith(root)else parent.startsWith(root+"/"))
+            require(id.substringAfterLast('/').substringAfter(':')==subject)
+            val stem=if(parent.endsWith(':'))parent else "$parent/"
+            passportNames(subject).map{DC.buildDocumentUriUsingTree(uri,stem+it)}
+        }.getOrDefault(emptyList())
+    }
+    private fun adjacentPassports(main:SourceFile):List<SourceFile> = passportUris(main.path).mapNotNull{candidate->
+        runCatching{
+            val cols=arrayOf(DC.Document.COLUMN_DISPLAY_NAME,DC.Document.COLUMN_SIZE,DC.Document.COLUMN_LAST_MODIFIED,DC.Document.COLUMN_MIME_TYPE)
+            resolver.query(candidate,cols,null,null,null)?.use{c->
+                if(!c.moveToFirst()||c.getString(3)==DC.Document.MIME_TYPE_DIR||c.isNull(1))return@use null
+                val name=c.getString(0);val size=c.getLong(1)
+                if(name !in passportNames(main.path)||size !in 1..PASSPORT_FILE_LIMIT)return@use null
+                SourceFile(safePart(name),candidate.toString(),size,if(c.isNull(2))null else c.getLong(2),candidate)
+            }
+        }.getOrNull()
+    }
+    override fun open(file:SourceFile):InputStream {
+        if(!tree&&file.uri!=uri){
+            val main=inspect(uri,null,uri.toString()).second
+            require(file.uri in passportUris(main.path)&&file.path in passportNames(main.path)){"Паспорт вне выбранного источника"}
+            return boundedPassport(resolver.openInputStream(file.uri)?:error("Паспорт недоступен"))
+        }
+        return resolver.openInputStream(file.uri)?:error("Файл недоступен")
+    }
+
 }
 internal data class Staged(val fingerprints:Map<String,Fingerprint>,val changed:Set<String>,val removed:Set<String>,val total:Long)
 internal object IncrementalStage {

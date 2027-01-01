@@ -8,6 +8,10 @@ import android.os.Environment
 import android.provider.DocumentsContract as DC
 import android.provider.MediaStore
 import android.util.AtomicFile
+import android.system.Os
+import android.system.OsConstants
+import android.os.ParcelFileDescriptor
+import java.io.InputStream
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -211,14 +215,36 @@ internal class ArtifactDiscovery(private val ctx:Context) {
     }
 }
 
-/** Only the selected ordinary shared file is staged. Its siblings are never copied implicitly. */
+/** Stage the selected file and only its exact canonical portable sidecar names, not a sibling scan. */
 internal class SharedFileSource(private val path:File,private val auto:Boolean=false):ArtifactSource {
     private fun file()=SharedArtifacts.selected(path)
-    override val label get()=file().name
-    override val binding get()=Binding(Uri.fromFile(path).toString(),false,auto,SharedArtifacts.canScan())
-    override suspend fun files():List<SourceFile>{
-        val f=file()
-        return listOf(SourceFile(safePart(f.name),f.path,f.length(),f.lastModified(),Uri.fromFile(f)))
+    private fun passports(subject:File):List<File> = passportNames(subject.name).mapNotNull{name->
+        val expected=File(subject.parentFile,name)
+        val real=SharedArtifacts.allowed(expected)
+        if(real!=null&&real==expected.absoluteFile&&real.parentFile==subject.parentFile&&real.isFile&&real.length() in 1..PASSPORT_FILE_LIMIT)real else null
     }
-    override fun open(file:SourceFile)=this.file().inputStream()
+    override val label get()=file().name
+    override val binding get()=Binding(Uri.fromFile(path).toString(),false,auto,SharedArtifacts.canScan(),true)
+    override suspend fun files():List<SourceFile>{
+        val subject=file()
+        return (listOf(subject)+passports(subject)).map{f->
+            SourceFile(safePart(f.name),f.path,f.length(),f.lastModified(),Uri.fromFile(f))
+        }
+    }
+    override fun open(file:SourceFile):InputStream {
+        val subject=this.file()
+        val isPassport=file.path in passportNames(subject.name)
+        val target=if(file.path==subject.name)subject else passports(subject).firstOrNull{it.name==file.path}
+            ?:error("Паспорт вне выбранного источника")
+        require(file.uri==Uri.fromFile(target)&&file.key==target.path){"Источник изменился"}
+        // Prevent following a substituted symbolic link or special file at the final path.
+        val fd=Os.open(target.path,OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC or OsConstants.O_NONBLOCK,0)
+        val owned=try{
+            val stat=Os.fstat(fd);require(OsConstants.S_ISREG(stat.st_mode)){"Источник не обычный файл"}
+            if(isPassport)require(stat.st_size in 1..PASSPORT_FILE_LIMIT){"Паспорт больше 4 МиБ"}
+            ParcelFileDescriptor.dup(fd)
+        }finally{Os.close(fd)}
+        val input=ParcelFileDescriptor.AutoCloseInputStream(owned)
+        return if(isPassport)boundedPassport(input)else input
+    }
 }

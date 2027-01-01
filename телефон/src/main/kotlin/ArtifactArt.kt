@@ -20,6 +20,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.background
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -51,6 +53,13 @@ internal fun ArtifactArt(a:Artifact,lib:Library,modifier:Modifier) {
             }
         }
     }
+    // Old snapshots are checked lazily only when visible, using their already verified import hash.
+    // The details view independently rehashes actual bytes. New snapshots contain the result.
+    val signed by produceState<String?>(a.signedVersion,a.id,a.packageHash,a.passportChecked){
+        value=if(a.passportChecked)a.signedVersion else withContext(Dispatchers.IO){
+            if(a.sha256.isBlank())null else PassportVerification.inspect(a.root,a.entry,a.sha256).signedVersion
+        }
+    }
     val seed=remember(a.id,a.sha256){a.sha256.take(16).toULongOrNull(16)?.toLong() ?: a.id.hashCode().toLong()}
     val hue=((seed ushr 1)%360).toFloat()
     val first=Color.hsv(hue,.64f,.73f);val second=Color.hsv((hue+58)%360,.74f,.36f)
@@ -77,8 +86,14 @@ internal fun ArtifactArt(a:Artifact,lib:Library,modifier:Modifier) {
             drawCircle(Color.White,r*.08f,center)
         }
         Text(a.kind,modifier=Modifier.align(Alignment.BottomStart).padding(8.dp).background(Color.Black.copy(alpha=.48f),RoundedCornerShape(8.dp)).padding(horizontal=7.dp,vertical=3.dp),fontSize=10.sp,color=Color.White)
-        a.version?.let{
-            Text((if(it.startsWith("v",true))it else "v$it").let{v->if(v.length>15)v.take(14)+"…" else v},modifier=Modifier.align(Alignment.TopEnd).padding(8.dp).background(Color.Black.copy(alpha=.62f),RoundedCornerShape(9.dp)).padding(horizontal=7.dp,vertical=3.dp),fontSize=11.sp,color=Color.White,maxLines=1)
+        (a.version?:signed)?.let{version->
+            val verified=version==signed
+            val v=(if(version.startsWith("v",true))version else "v$version").let{if(it.length>12)it.take(11)+"…" else it}
+            val caption=v+if(verified)" · подп." else " · заявл."
+            Text(caption,modifier=Modifier.align(Alignment.TopEnd).padding(8.dp)
+                .semantics{contentDescription=if(verified)"Версия $version: подпись и хеш подтверждены, ключ не доверен" else "Версия $version: заявленная, подпись не подтверждена"}
+                .background(Color.Black.copy(alpha=.62f),RoundedCornerShape(9.dp)).padding(horizontal=7.dp,vertical=3.dp),
+                fontSize=11.sp,color=Color.White,maxLines=1)
         }
     }
 }

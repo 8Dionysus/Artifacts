@@ -37,7 +37,7 @@ cleanup(){
 trap cleanup EXIT
 mkdir -p qa/refresh/evidence
 python qa/fixtures.py
-if [[ -z "${ARTIFACTS_DISCOVERY_ONLY:-}" ]]; then
+if [[ -z "${ARTIFACTS_DISCOVERY_ONLY:-}" && -z "${ARTIFACTS_PASSPORT_ONLY:-}" ]]; then
   mkdir -p телефон/src/debug/kotlin телефон/src/debug/assets/refresh-fixtures
   cp qa/refresh/Harness.kt телефон/src/debug/kotlin/
   cp qa/refresh/AndroidManifest.xml телефон/src/debug/
@@ -101,7 +101,9 @@ done
 mapfile -d '' apks < <(find телефон/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' -print0)
 [[ ${#apks[@]} -eq 1 ]]
 "$adb" -s "$serial" install "${apks[0]}"
-if [[ -n "${ARTIFACTS_DISCOVERY_ONLY:-}" ]]; then
+if [[ -n "${ARTIFACTS_PASSPORT_ONLY:-}" ]]; then
+  python qa/passport/smoke.py "$adb" "$serial"
+elif [[ -n "${ARTIFACTS_DISCOVERY_ONLY:-}" ]]; then
   python qa/discovery/smoke.py "$adb" "$serial"
 else
   if [[ -z "${ARTIFACTS_UI_ONLY:-}" ]]; then "$adb" -s "$serial" shell am start -W -n work.maister.artifacts/.RefreshHarness; fi

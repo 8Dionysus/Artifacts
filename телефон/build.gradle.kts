@@ -12,17 +12,23 @@ android {
         applicationId = "work.maister.artifacts"
         minSdk = 34
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.4"
+        versionCode = 5
+        versionName = "0.5"
         ndk { abiFilters += providers.gradleProperty("abi").getOrElse("arm64-v8a") }
     }
     buildTypes {
         release { isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt")) }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_21; targetCompatibility = JavaVersion.VERSION_21 }
+    // Ed25519 uses no post-quantum Picnic tables or X509 reviewer localisation.
+    packaging.resources.excludes += setOf(
+        "org/bouncycastle/pqc/crypto/picnic/lowmc*.bin.properties",
+        "org/bouncycastle/x509/CertPathReviewerMessages*.properties"
+    )
     lint { checkReleaseBuilds = false }
 }
 dependencies {
+    implementation("org.bouncycastle:bcprov-jdk18on:1.83")
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("com.google.guava:guava:33.3.1-android")

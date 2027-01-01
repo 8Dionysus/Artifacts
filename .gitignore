@@ -29,3 +29,6 @@ qa/evidence/
 
 /qa/discovery/evidence/
 /qa/discovery/__pycache__/
+
+/qa/passport/evidence/
+/qa/passport/__pycache__/
