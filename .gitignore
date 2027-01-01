@@ -26,3 +26,6 @@ qa/evidence/
 /телефон/.kotlin/
 /qa/__pycache__/
 /qa/refresh/__pycache__/
+
+/qa/discovery/evidence/
+/qa/discovery/__pycache__/

@@ -101,6 +101,16 @@ internal class Library(private val ctx: Context) {
     suspend fun import(uri:Uri,tree:Boolean,auto:Boolean=false):RefreshResult=gate.withLock{
         ingest(SafSource(ctx,uri,tree,persist=true,auto=auto),null,false,true)
     }
+    suspend fun importFound(found:FoundArtifact):RefreshResult=gate.withLock {
+        val existing=list().firstOrNull{it.binding?.uri==found.uri.toString()}
+        if(existing!=null)return@withLock RefreshResult(existing.id,existing.label,false,"Копия уже сохранена")
+        val source:ArtifactSource=if(found.uri.scheme=="file"){
+            val file=File(requireNotNull(found.uri.path))
+            SharedArtifacts.selected(file)
+            SharedFileSource(file,auto=true)
+        }else SafSource(ctx,found.uri,tree=false,persist=true,auto=true)
+        ingest(source,null,false,true)
+    }
     suspend fun rebind(id:String,uri:Uri,tree:Boolean,auto:Boolean):RefreshResult=gate.withLock{
         val dir=File(base,id);val old=record(dir);ingest(SafSource(ctx,uri,tree,persist=true,auto=auto),artifact(dir,old),true,true)
     }
@@ -108,8 +118,9 @@ internal class Library(private val ctx: Context) {
         val dir=File(base,id);val j=record(dir);val a=artifact(dir,j);val b=a.binding
         try{
             require(b!=null&&b.persisted){"Нет сохранённого разрешения. Привяжите источник заново."}
-            val src=SafSource(ctx,Uri.parse(b.uri),b.tree,persist=false,auto=b.auto)
-            require(src.binding.persisted){"Доступ к источнику утрачен. Привяжите его заново."}
+            val sourceUri=Uri.parse(b.uri)
+            val src:ArtifactSource=if(sourceUri.scheme=="file")SharedFileSource(File(requireNotNull(sourceUri.path)),b.auto) else SafSource(ctx,sourceUri,b.tree,persist=false,auto=b.auto)
+            require(src.binding?.persisted==true){"Доступ к источнику утрачен. Привяжите его заново."}
             ingest(src,a,false,verify)
         }catch(e:CancellationException){throw e}
         catch(e:Exception){

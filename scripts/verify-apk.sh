@@ -14,9 +14,10 @@ grep -Fq "minSdkVersion:'34'" <<<"$badging"
 grep -Fq "targetSdkVersion:'36'" <<<"$badging"
 grep -Fxq "native-code: 'arm64-v8a'" <<<"$badging"
 permissions=$("$bt/aapt2" dump permissions "$apk")
-if grep -Eq "android\.permission\.(INTERNET|MANAGE_EXTERNAL_STORAGE|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE)" <<<"$permissions"; then
+if grep -Eq "android\.permission\.(INTERNET|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE)" <<<"$permissions"; then
   echo "Unexpected sensitive permission" >&2; exit 1
 fi
+grep -Fq "android.permission.MANAGE_EXTERNAL_STORAGE" <<<"$permissions" || { echo "Optional discovery permission missing" >&2; exit 1; }
 if [[ "$mode" == --unsigned ]]; then
   if "$bt/apksigner" verify "$apk" >/dev/null 2>&1; then
     echo "CI APK unexpectedly signed" >&2; exit 1

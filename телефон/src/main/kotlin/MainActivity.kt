@@ -2,6 +2,8 @@ package work.maister.artifacts
 
 import android.os.Bundle
 import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -61,7 +63,15 @@ private fun humanSize(n:Long):String = when {
 private fun Gallery() {
     val ctx=LocalContext.current
     val lib=remember { Library(ctx.applicationContext) }
+    val discovery=remember { ArtifactDiscovery(ctx.applicationContext) }
+    var catalog by remember { mutableStateOf(CatalogResult(emptyList(),false,0,0)) }
+    var scanning by remember { mutableStateOf(false) }
+    var scanTick by remember { mutableIntStateOf(0) }
+    var fullAccess by remember { mutableStateOf(SharedArtifacts.canScan()) }
+    var treeCount by remember { mutableIntStateOf(0) }
+    var showDiscovery by remember { mutableStateOf(false) }
     var allArtifacts by remember { mutableStateOf(emptyList<Artifact>()) }
+    var savedKeys by remember { mutableStateOf(emptySet<String>()) }
     var loaded by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -76,7 +86,10 @@ private fun Gallery() {
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var resumeTick by remember { mutableIntStateOf(0) }
     val scope=rememberCoroutineScope()
-    suspend fun refresh() { allArtifacts=withContext(Dispatchers.IO){lib.list()};loaded=true }
+    suspend fun refresh() {
+        val (artifacts,keys)=withContext(Dispatchers.IO){val list=lib.list();list to list.flatMap(discovery::keysFor).toSet()}
+        allArtifacts=artifacts;savedKeys=keys;loaded=true
+    }
     LaunchedEffect(Unit){withContext(Dispatchers.IO){lib.recover()};refresh()}
     DisposableEffect(lifecycle){
         val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_RESUME)resumeTick++}
@@ -98,13 +111,29 @@ private fun Gallery() {
         catch(e:Exception){notice="Не удалось проверить источники"}
         finally{busy=false}
     }
-    fun runOperation(action:suspend()->RefreshResult?){
+    // Read cached metadata immediately, then rescan in IO when entering/resuming or after a grant.
+    LaunchedEffect(loaded,resumeTick,scanTick){
+        if(!loaded)return@LaunchedEffect
+        fullAccess=SharedArtifacts.canScan()
+        treeCount=withContext(Dispatchers.IO){discovery.trees().size}
+        catalog=withContext(Dispatchers.IO){discovery.cached()}?:CatalogResult(emptyList(),false,0,0)
+        scanning=true
+        try{withContext(Dispatchers.IO){discovery.scan{batch->withContext(Dispatchers.Main.immediate){catalog=batch}}}}
+        catch(e:CancellationException){throw e}
+        catch(_:Exception){notice="Автопоиск недоступен; можно выбрать папку вручную"}
+        finally{scanning=false}
+    }
+    fun runOperation(openResult:Boolean=false,action:suspend()->RefreshResult?){
         if(busy)return
         busy=true
         scope.launch{
             try{
                 val r=withContext(Dispatchers.IO){action()};refresh()
-                if(r!=null){notice=r.label+" · "+r.message;if(r.failed)error=r.message}
+                if(r!=null){
+                    notice=r.label+" · "+r.message
+                    if(r.failed)error=r.message
+                    else if(openResult)opened=allArtifacts.firstOrNull{it.id==r.id}
+                }
             }catch(e:CancellationException){throw e}
             catch(e:Exception){error=e.message?:"Операция не выполнена"}
             finally{busy=false}
@@ -120,6 +149,30 @@ private fun Gallery() {
     }
     val chooseFile=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){ingest(it,false)}
     val chooseFolder=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()){ingest(it,true)}
+    val chooseDiscoveryFolder=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()){uri->
+        if(uri!=null)scope.launch{
+            try{withContext(Dispatchers.IO){discovery.addTree(uri)};scanTick++}
+            catch(e:Exception){error=e.message?:"Не удалось подключить папку"}
+        }
+    }
+    fun askSharedAccess(){
+        showDiscovery=false
+        try{ctx.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,Uri.parse("package:"+ctx.packageName)))}
+        catch(_:Exception){
+            try{ctx.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))}
+            catch(_:Exception){error="Откройте настройки Android и разрешите Артефактам доступ ко всем файлам"}
+        }
+    }
+    val discovered=remember(catalog.items,savedKeys){catalog.items.filter{it.key !in savedKeys&&it.uri.toString() !in savedKeys}}
+    fun openFound(a:FoundArtifact){runOperation(openResult=true){
+        try{lib.importFound(a)}
+        catch(e:CancellationException){throw e}
+        catch(e:Exception){
+            val msg=e.message?:"Не удалось открыть артефакт"
+            if(a.kind=="3D"||msg.contains("ресурс",true))kotlin.error("$msg. Если у файла есть отдельные ресурсы, импортируйте папку пакета.")
+            else throw e
+        }
+    }}
     val t=LocalTones.current
     val currentOpened=opened?.let{o->allArtifacts.firstOrNull{it.id==o.id}}
     BackHandler(opened!=null){opened=null}
@@ -146,8 +199,9 @@ private fun Gallery() {
                 Row(Modifier.fillMaxWidth().padding(start=22.dp,end=14.dp,top=22.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)){
                         Text("Артефакты",fontSize=35.sp)
-                        Text("Локальная галерея · ${allArtifacts.size}",color=t.soft,fontSize=13.sp)
+                        Text("Сохранено ${allArtifacts.size} · найдено ${discovered.size}",color=t.soft,fontSize=13.sp)
                     }
+                    IconButton(onClick={showDiscovery=true}){Icon(Icons.scan,"Настроить автопоиск")}
                     FilledIconButton(onClick={openImport()},enabled=!busy) { Icon(Icons.plus,"Импорт") }
                 }
                 Row(Modifier.padding(horizontal=20.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -155,26 +209,57 @@ private fun Gallery() {
                 }
                 OutlinedTextField(search,{search=it},Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=8.dp),singleLine=true,
                     leadingIcon={Icon(Icons.search,null)},placeholder={Text("Найти артефакт")},shape=RoundedCornerShape(18.dp))
-                if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth().padding(horizontal=20.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text(when{
+                        scanning->"Поиск артефактов…"
+                        catalog.limited->"Ограниченный проход · ${catalog.visited} объектов"
+                        fullAccess->"Автопоиск общих папок"
+                        treeCount>0->"Автопоиск · папок $treeCount"
+                        else->"Для всех загрузок нужен доступ"
+                    },Modifier.weight(1f),color=t.soft,fontSize=12.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    if(!fullAccess)TextButton(onClick={showDiscovery=true}){Text("Доступ")}
+                    IconButton(onClick={scanTick++},enabled=!scanning,modifier=Modifier.size(36.dp)){Icon(Icons.refresh,"Обновить поиск",Modifier.size(19.dp))}
+                }
+                if(busy||scanning)LinearProgressIndicator(Modifier.fillMaxWidth())
                 notice?.let{msg->Row(Modifier.fillMaxWidth().padding(horizontal=20.dp),verticalAlignment=Alignment.CenterVertically){
                     Text(msg,Modifier.weight(1f),color=t.soft,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                     IconButton(onClick={notice=null},modifier=Modifier.size(30.dp)){Icon(Icons.close,"Скрыть сообщение",Modifier.size(18.dp))}
                 }}
                 val shown=allArtifacts.filter{(filter=="Все"||it.kind==filter)&&it.label.contains(search,true)}
-                if(shown.isEmpty()) {
+                val found=discovered.filter{(filter=="Все"||it.kind==filter)&&(it.name.contains(search,true)||it.location.contains(search,true))}
+                if(shown.isEmpty()&&found.isEmpty()) {
                     Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
                         Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(32.dp)){
                             Icon(Icons.cube,null,Modifier.size(58.dp),t.accent)
                             Spacer(Modifier.height(18.dp))
-                            Text(if(!loaded)"Загрузка…" else if(allArtifacts.isEmpty())"Твоя сцена пока пуста" else "Ничего не найдено",fontSize=22.sp)
+                            Text(if(!loaded||scanning)"Поиск…" else if(allArtifacts.isEmpty()&&discovered.isEmpty())"Артефакты не найдены" else "Ничего не найдено",fontSize=22.sp)
                             if(allArtifacts.isEmpty()) {
-                                Text("Импортируй HTML, GLB или glTF. Пакет с ресурсами — целой папкой.",color=t.soft)
+                                Text(if(!fullAccess)"Подключи папку или разреши поиск HTML и 3D в общих папках." else "HTML, GLB и glTF будут найдены автоматически. Пакет с ресурсами можно импортировать целой папкой.",color=t.soft)
                                 Spacer(Modifier.height(18.dp))
-                                Button(onClick={openImport()},enabled=!busy){Text("Добавить артефакт")}
+                                if(!fullAccess)Button(onClick={showDiscovery=true}){Text("Настроить автопоиск")}
+                                TextButton(onClick={openImport()},enabled=!busy){Text("Добавить артефакт")}
                             }
                         }
                     }
                 } else LazyVerticalGrid(columns=GridCells.Adaptive(150.dp),contentPadding=PaddingValues(20.dp),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+                    if(found.isNotEmpty()) {
+                        item(span={GridItemSpan(maxLineSpan)}){Text("На устройстве · ${found.size}",color=t.soft,fontSize=13.sp)}
+                        items(found,key={"found:"+it.key}){a->
+                            Card(onClick={openFound(a)},enabled=!busy,shape=RoundedCornerShape(20.dp)){
+                                Column{
+                                    Box(Modifier.fillMaxWidth().height(90.dp).background(t.raised),contentAlignment=Alignment.Center){
+                                        Icon(if(a.kind=="HTML")Icons.code else Icons.cube,null,Modifier.size(42.dp),t.accent)
+                                    }
+                                    Column(Modifier.padding(12.dp)){
+                                        Text(a.name,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                        Text(listOfNotNull(a.kind,a.size?.let(::humanSize)).joinToString(" · "),fontSize=12.sp,color=t.soft)
+                                        Text(a.location.ifBlank{"Общие файлы"},fontSize=11.sp,color=t.soft,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if(shown.isNotEmpty()&&found.isNotEmpty())item(span={GridItemSpan(maxLineSpan)}){Text("Сохранённые · ${shown.size}",color=t.soft,fontSize=13.sp)}
                     items(shown,key={it.id}) { a ->
                         Card(onClick={opened=a},shape=RoundedCornerShape(20.dp)) {
                             Column {
@@ -194,6 +279,18 @@ private fun Gallery() {
             }
         }
     }
+    if(showDiscovery)AlertDialog(onDismissRequest={showDiscovery=false},title={Text("Автопоиск артефактов")},text={Column(Modifier.verticalScroll(rememberScrollState())){
+        Text("Артефакты автоматически появляются из доступных локальных папок. При открытии создаётся изолированная копия; исходники не меняются.")
+        Spacer(Modifier.height(8.dp))
+        Text(if(fullAccess)"Общие папки доступны" else "Android скрывает HTML и GLB других приложений без разрешения. Можно дать доступ только выбранным папкам или разрешить поиск во всех обычных общих папках.",color=t.soft,fontSize=13.sp)
+        Text("Поиск: Download, Documents, Artifacts, Telegram, Bluetooth, Pictures, DCIM, Movies. Скрытые файлы, Android и частные данные не сканируются. Без сети.",color=t.soft,fontSize=12.sp)
+        Text("Подключённых папок: $treeCount",color=t.soft,fontSize=12.sp)
+        if(catalog.limited)Text("Достигнут лимит одного прохода. Подключите нужную папку отдельно.",color=t.soft,fontSize=12.sp)
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(onClick={showDiscovery=false;chooseDiscoveryFolder.launch(null)},modifier=Modifier.fillMaxWidth()){Text("Выбрать папку для поиска")}
+        OutlinedButton(onClick={askSharedAccess()},modifier=Modifier.fillMaxWidth()){Text(if(fullAccess)"Управлять доступом Android" else "Разрешить поиск общих папок")}
+        TextButton(onClick={showDiscovery=false;scanTick++}){Text("Обновить каталог")}
+    }},confirmButton={TextButton(onClick={showDiscovery=false}){Text("Закрыть")}})
     if(showImport) AlertDialog(onDismissRequest={showImport=false;rebindTarget=null},title={Text(if(rebindTarget==null)"Импорт" else "Привязка источника")},text={Column{
         Text("Копия хранится локально. Отдельный файл — для самодостаточных HTML/GLB; папка — для ресурсов HTML и моделей glTF.")
         Spacer(Modifier.height(12.dp))

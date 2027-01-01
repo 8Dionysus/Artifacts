@@ -35,11 +35,14 @@ cleanup(){
   rm -rf -- "$root/телефон/src/debug" "$tmp"
 }
 trap cleanup EXIT
-mkdir -p телефон/src/debug/kotlin телефон/src/debug/assets/refresh-fixtures qa/refresh/evidence
+mkdir -p qa/refresh/evidence
 python qa/fixtures.py
-cp qa/refresh/Harness.kt телефон/src/debug/kotlin/
-cp qa/refresh/AndroidManifest.xml телефон/src/debug/
-cp -a qa/fixtures/. телефон/src/debug/assets/refresh-fixtures/
+if [[ -z "${ARTIFACTS_DISCOVERY_ONLY:-}" ]]; then
+  mkdir -p телефон/src/debug/kotlin телефон/src/debug/assets/refresh-fixtures
+  cp qa/refresh/Harness.kt телефон/src/debug/kotlin/
+  cp qa/refresh/AndroidManifest.xml телефон/src/debug/
+  cp -a qa/fixtures/. телефон/src/debug/assets/refresh-fixtures/
+fi
 flags=(--console=plain --max-workers="${MAX_WORKERS:-2}")
 [[ "${OFFLINE:-0}" != 1 ]] || flags+=(--offline)
 "$gradle" -p телефон "${flags[@]}" -Pabi=x86_64 assembleDebug
@@ -98,5 +101,9 @@ done
 mapfile -d '' apks < <(find телефон/build/outputs/apk/debug -maxdepth 1 -type f -name '*.apk' -print0)
 [[ ${#apks[@]} -eq 1 ]]
 "$adb" -s "$serial" install "${apks[0]}"
-if [[ -z "${ARTIFACTS_UI_ONLY:-}" ]]; then "$adb" -s "$serial" shell am start -W -n work.maister.artifacts/.RefreshHarness; fi
-python qa/refresh/test.py "$adb" "$serial"
+if [[ -n "${ARTIFACTS_DISCOVERY_ONLY:-}" ]]; then
+  python qa/discovery/smoke.py "$adb" "$serial"
+else
+  if [[ -z "${ARTIFACTS_UI_ONLY:-}" ]]; then "$adb" -s "$serial" shell am start -W -n work.maister.artifacts/.RefreshHarness; fi
+  python qa/refresh/test.py "$adb" "$serial"
+fi

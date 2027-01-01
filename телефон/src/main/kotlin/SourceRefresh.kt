@@ -52,10 +52,15 @@ internal fun safeFile(root:File,path:String):File {
 }
 internal class SafSource(ctx:Context, private val uri:Uri, private val tree:Boolean, persist:Boolean,auto:Boolean=false):ArtifactSource {
     private val resolver=ctx.contentResolver
-    private val held=if(persist) {
+    private fun hasGrant()=resolver.persistedUriPermissions.any{grant->
+        grant.isReadPermission&&(grant.uri==uri||runCatching{
+            DC.isTreeUri(uri)&&DC.isTreeUri(grant.uri)&&uri.authority==grant.uri.authority&&DC.getTreeDocumentId(uri)==DC.getTreeDocumentId(grant.uri)
+        }.getOrDefault(false))
+    }
+    private val held=if(persist&&!hasGrant()) {
         runCatching{resolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
-        resolver.persistedUriPermissions.any{it.uri==uri&&it.isReadPermission}
-    } else resolver.persistedUriPermissions.any{it.uri==uri&&it.isReadPermission}
+        hasGrant()
+    } else hasGrant()
     override val binding=Binding(uri.toString(),tree,auto&&held,held)
     private fun inspect(u:Uri,path:String?, key:String):Pair<String,SourceFile>{
         // Providers may omit SIZE/LAST_MODIFIED: do not treat unknown metadata as unchanged.
